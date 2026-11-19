@@ -17,7 +17,7 @@ import NotYet from "./NotYet";
 
 const AdminOrderslist = async () => {
   const orders = await getOrdersByUser();
-
+  // as some user may does not have the order, so just type extra null or undefined one.
   const formatDate = (d: string | Date | null | undefined) => {
     if (!d) return "N/A";
 

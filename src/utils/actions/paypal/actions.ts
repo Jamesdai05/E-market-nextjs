@@ -45,7 +45,7 @@ export async function createPaypalOrder(orderId: string): Promise<{ id: string }
     }
 
     // 4. Create the PayPal order
-    const paypalOrderId = await createPayPalOrder(amount);
+    const paypalOrderId = await createPayPalOrder(amount, order.id);
 
     //5. save the paypal orderId to the database
     // Conditions repeated here so a capture that failed (or succeeded) while

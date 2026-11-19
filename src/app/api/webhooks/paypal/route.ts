@@ -8,6 +8,8 @@ import { recordPayPalPayment } from "@/lib/paypal/recordPayment";
 type PayPalWebhookEvent = {
     event_type?: string;
     resource?: {
+        // our Order.id, set when the PayPal order was created
+        custom_id?: string;
         supplementary_data?: {
             related_ids?: { order_id?: string };
         };
@@ -49,18 +51,44 @@ export async function POST(req: NextRequest) {
         return new NextResponse("Missing PayPal order ID", { status: 400 });
     }
 
-    const order = await prisma.order.findFirst({
-        where: { paymentId: paypalOrderId, paymentMethod: "paypal" },
-    });
+    // paymentId only holds the latest attempt; custom_id finds the order even
+    // after a newer PayPal order replaced it (recordPayPalPayment then
+    // records the stray capture as VERIFICATION_FAILED)
+    const customId = event.resource?.custom_id;
+    const order =
+        (await prisma.order.findFirst({
+            where: { paymentId: paypalOrderId, paymentMethod: "paypal" },
+        })) ??
+        (customId
+            ? await prisma.order.findFirst({
+                  where: { id: customId, paymentMethod: "paypal" },
+              })
+            : null);
 
     if (!order) {
         // PayPal took money for an order we can't match: log it to refund by
         // hand. 200 because retrying won't make the order appear.
-        console.error("PayPal capture for unknown order", { paypalOrderId });
+        console.error("PayPal capture for unknown order", {
+            paypalOrderId,
+            customId,
+        });
         return NextResponse.json({ received: true });
     }
 
     if (order.isPaid) {
+        // paid through a different PayPal order: this capture is a second
+        // payment for the same order and needs a manual refund
+        if (
+            order.paymentId !== paypalOrderId &&
+            event.event_type !== "PAYMENT.CAPTURE.DENIED"
+        ) {
+            console.error("Duplicate PayPal payment for a paid order", {
+                orderId: order.id,
+                paidWith: order.paymentId,
+                paypalOrderId,
+                eventType: event.event_type,
+            });
+        }
         return NextResponse.json({ received: true });
     }
 

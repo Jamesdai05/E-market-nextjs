@@ -11,6 +11,19 @@ import { PAYPAL_CURRENCY } from "./orders";
 // failed:   the PayPal order doesn't match ours; recorded for a manual refund
 export type PayPalPaymentOutcome = "paid" | "pending" | "declined" | "failed";
 
+// An update matched no row: true if that's because a simultaneous request
+// already recorded this same PayPal order as paid.
+async function alreadyPaidByThisAttempt(
+    orderId: string,
+    paypalOrderId: string,
+): Promise<boolean> {
+    const current = await prisma.order.findUnique({
+        where: { id: orderId },
+        select: { isPaid: true, paymentId: true },
+    });
+    return current?.isPaid === true && current.paymentId === paypalOrderId;
+}
+
 // Checks a PayPal order against our order and records the result.
 // Shared by the capture action and the webhook, so both apply the same rules.
 export async function recordPayPalPayment(
@@ -56,7 +69,7 @@ export async function recordPayPalPayment(
 
     if (matches && captureStatus === "COMPLETED") {
         // isPaid: false means a second, simultaneous request changes nothing
-        await prisma.order.updateMany({
+        const { count } = await prisma.order.updateMany({
             where: thisAttempt,
             data: {
                 isPaid: true,
@@ -70,23 +83,34 @@ export async function recordPayPalPayment(
                     null,
             },
         });
-        return "paid";
-    }
-
-    if (matches && captureStatus === "PENDING") {
-        await prisma.order.updateMany({
+        if (count === 1 || (await alreadyPaidByThisAttempt(order.id, paypalOrderId))) {
+            return "paid";
+        }
+        // otherwise a newer PayPal order replaced paymentId while this one
+        // was captured: the money was taken but not recorded, so fall
+        // through and record it as failed
+    } else if (matches && captureStatus === "PENDING") {
+        const { count } = await prisma.order.updateMany({
             where: thisAttempt,
             data: {
                 paymentStatus: "PENDING",
                 paymentUpdateTime: new Date(),
             },
         });
-        console.warn("PayPal capture pending", {
-            orderId: order.id,
-            paypalOrderId,
-            reason: capture?.statusDetails?.reason,
-        });
-        return "pending";
+        if (count === 1) {
+            console.warn("PayPal capture pending", {
+                orderId: order.id,
+                paypalOrderId,
+                reason: capture?.statusDetails?.reason,
+            });
+            return "pending";
+        }
+        // the capture settled in the meantime (e.g. the webhook marked it paid)
+        if (await alreadyPaidByThisAttempt(order.id, paypalOrderId)) {
+            return "paid";
+        }
+        // otherwise paymentId was replaced: PayPal holds money we don't
+        // track, so fall through and record it as failed
     }
 
     // PayPal may already have taken the money, so record the failure

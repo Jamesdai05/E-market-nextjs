@@ -12,12 +12,18 @@ const ordersController = new OrdersController(paypalClient);
 // the one currency used to create PayPal orders and to verify their captures
 export const PAYPAL_CURRENCY = "SGD";
 
-export async function createPayPalOrder(amount: string): Promise<string> {
+// orderId is our Order.id, stored on the PayPal order as custom_id so a
+// capture can always be traced back to our order (also shown in PayPal's dashboard)
+export async function createPayPalOrder(
+    amount: string,
+    orderId: string,
+): Promise<string> {
     const { result } = await ordersController.createOrder({
         body: {
             intent: CheckoutPaymentIntent.Capture,
             purchaseUnits: [
                 {
+                    customId: orderId,
                     amount: {
                         currencyCode: PAYPAL_CURRENCY,
                         value: amount,
